@@ -1,0 +1,69 @@
+# R / RStudio
+.Rhistory
+.RData
+.Ruserdata/
+.Rproj.user/
+*.Rproj
+
+# renv local library/cache can be restored from renv.lock if used
+renv/library/
+renv/staging/
+renv/python/
+renv/sandbox/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Raw and processed data are large and/or externally sourced
+data_raw/
+data_processed/
+
+# Keep reproducible code and written reports in git, but avoid heavy generated figures/tables by default
+results/plots/
+results/tables/
+
+# If you want to version lightweight final summaries, uncomment exceptions like these:
+# !results/tables/project_deliverables_checklist.tsv
+# !results/tables/project_consistency_checks.tsv
+ !results/tables/thca_deg_summary.tsv
+# !results/tables/thca_gene_filter_counts.tsv
+# !results/tables/thca_analysis_parameters.tsv
+# !results/tables/mienturnet/mienturnet_summary.tsv
+# !results/tables/rms_extension_manifest.tsv
+
+# Generated report/deck render artifacts
+reports/*_files/
+reports/final_report.html
+reports/final_report.pdf
+presentation/*_files/
+presentation/*.html
+presentation/*.pptx
+presentation/*.pdf
+
+# Temporary/download/cache files
+*.tmp
+*.temp
+*.log
+*.gz
+*.zip
+*.tar
+*.tar.gz
+
+# Large Office or binary exports from web tools unless explicitly needed
+*.xlsx
+*.xls
+
+# MIENTURNET interactive network exports can be large; keep notes and summaries instead
+results/plots/mienturnet/*.html
+
+# Keep source scripts, README, report source, protocols, and notes tracked
+!scripts/
+!scripts/*.R
+!README.md
+!reports/
+!reports/*.md
+!reports/*.qmd
+!presentation/
+!presentation/*.qmd
