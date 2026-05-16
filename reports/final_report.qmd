@@ -1,0 +1,583 @@
+---
+title: "Differential Expression Analysis of TCGA-THCA Tumor and Matched Normal Samples"
+author: "Student project"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+  pdf:
+    toc: true
+    number-sections: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r setup}
+suppressPackageStartupMessages({
+  library(data.table)
+  library(dplyr)
+  library(knitr)
+})
+
+current_dir <- normalizePath(getwd(), winslash = "/", mustWork = TRUE)
+project_root <- if (basename(current_dir) == "reports") {
+  dirname(current_dir)
+} else {
+  current_dir
+}
+
+knitr::opts_knit$set(root.dir = project_root)
+knitr::opts_chunk$set(fig.align = "center", out.width = "85%")
+
+project_path <- function(path) {
+  file.path(project_root, path)
+}
+
+read_table <- function(path) {
+  data.table::fread(project_path(path), data.table = FALSE)
+}
+
+fmt_num <- function(x, digits = 3) {
+  ifelse(is.na(x), NA_character_, formatC(x, digits = digits, format = "fg"))
+}
+
+fmt_p <- function(x) {
+  ifelse(is.na(x), NA_character_, formatC(x, digits = 3, format = "e"))
+}
+
+include_if_exists <- function(path) {
+  full_path <- project_path(path)
+  if (file.exists(full_path)) {
+    knitr::include_graphics(
+      normalizePath(full_path, winslash = "/", mustWork = TRUE),
+      rel_path = FALSE
+    )
+  } else {
+    cat(paste0("*Figure not available: `", path, "`*"))
+  }
+}
+
+sample_counts <- read_table("results/tables/thca_analysis_sample_counts.tsv")
+gene_filter_counts <- read_table("results/tables/thca_gene_filter_counts.tsv")
+deg_summary <- read_table("results/tables/thca_deg_summary.tsv")
+analysis_parameters <- read_table("results/tables/thca_analysis_parameters.tsv")
+degs <- read_table("results/tables/thca_degs.tsv")
+
+go_terms <- read_table("results/tables/thca_enrichr_GO_Biological_Process_2021_fdr05.tsv")
+kegg_terms <- read_table("results/tables/thca_enrichr_KEGG_2021_Human_fdr05.tsv")
+
+mienturnet_summary <- read_table("results/tables/mienturnet/mienturnet_summary.tsv")
+mirtarbase_sig <- read_table("results/tables/mienturnet/mirtarbase_enrichment_fdr05.tsv")
+
+robustness_metrics <- read_table("results/tables/thca_wilcoxon_sensitivity_overlap.tsv")
+survival_cox <- read_table("results/tables/thca_survival_LRP1B_cox.tsv")
+rms_manifest <- read_table("results/tables/rms_extension_manifest.tsv")
+rms_pca_variance <- read_table("results/tables/rms_top_thca_degs_pca_variance.tsv")
+
+normal_n <- sample_counts$n_samples[sample_counts$condition == "Normal"]
+tumor_n <- sample_counts$n_samples[sample_counts$condition == "Tumor"]
+deg_n <- sum(deg_summary$n_genes)
+up_n <- deg_summary$n_genes[deg_summary$deg_direction == "up"]
+down_n <- deg_summary$n_genes[deg_summary$deg_direction == "down"]
+tested_n <- gene_filter_counts$n_genes[gene_filter_counts$step == "after_iqr_filter"]
+iqr_threshold <- analysis_parameters$value[analysis_parameters$parameter == "iqr_threshold"]
+```
+
+# Abstract
+
+This project analyzes thyroid carcinoma RNA-seq expression data from the
+TCGA-THCA cohort, comparing primary tumor samples against matched normal thyroid
+tissue. The final matched cohort contained `r normal_n` normal samples and
+`r tumor_n` tumor samples from the same `r normal_n` patients. Because the
+expression matrix provided for the course contains normalized decimal expression
+values rather than raw integer counts, the analysis used log2-transformed
+expression values and paired statistical testing instead of a count-based DESeq2
+workflow.
+
+The analysis identified `r deg_n` differentially expressed genes, including
+`r up_n` genes up-regulated in tumor and `r down_n` genes down-regulated in
+tumor. Functional enrichment highlighted extracellular matrix organization,
+collagen/extracellular structure biology, thyroid hormone generation, focal
+adhesion, p53 signaling, and other cancer-related pathways. miRNA-target
+analysis with MIENTURNET identified two significant experimentally supported
+miRTarBase miRNAs, hsa-miR-335-5p and hsa-miR-124-3p. Additional robustness
+checks supported the differential expression results, while survival and RMS
+external-dataset analyses were interpreted as exploratory.
+
+# Introduction
+
+Thyroid carcinoma is represented in TCGA by the THCA project. In this work, the
+main biological question is whether matched tumor and normal thyroid samples
+show a reproducible transcriptional signature, and whether that signature can be
+connected to interpretable biological pathways and regulatory miRNA candidates.
+
+The analysis focuses on paired tumor-normal comparisons. This is important
+because each tumor sample is compared with the matched normal tissue from the
+same patient, reducing inter-patient variability and making the statistical
+design more appropriate than an unpaired comparison.
+
+The project has four main goals:
+
+1. identify robust differentially expressed genes between tumor and normal
+   thyroid tissue;
+2. interpret the DEG list through GO and KEGG enrichment;
+3. explore miRNA-target regulation using MIENTURNET, TargetScan, and
+   miRTarBase;
+4. add robustness and exploratory analyses while clearly separating strong
+   conclusions from weaker exploratory observations.
+
+# Materials and Methods
+
+## Input Data
+
+The primary course files were:
+
+```text
+data_raw/course/matrix_RNAseq_THCA.txt
+data_raw/course/clinical_thca.txt
+```
+
+The expression matrix contains normalized decimal RNA-seq expression values.
+For this reason, DESeq2 was not used. DESeq2 is designed for raw integer count
+matrices, not for already normalized or transformed expression matrices.
+
+TCGA barcode sample codes were used to define the comparison:
+
+```text
+01 = primary tumor
+11 = solid tissue normal
+```
+
+Only patients with both a tumor and a matched normal sample were retained.
+
+## Differential Expression Workflow
+
+The core workflow was:
+
+1. read the expression matrix and clinical table;
+2. parse TCGA barcodes to recover patient IDs and sample type codes;
+3. keep matched patients with both Tumor and Normal samples;
+4. collapse duplicated gene symbols by mean expression;
+5. remove genes with mean zero in both groups;
+6. transform expression as `log2(expression + 1)`;
+7. filter genes by interquartile range, retaining genes with IQR greater than
+   the 10th-percentile threshold;
+8. compute `logFC = mean(Tumor) - mean(Normal)`;
+9. run paired Student t-tests;
+10. correct p-values using Benjamini-Hochberg FDR;
+11. call DEGs using `abs(logFC) >= 1` and `FDR <= 0.05`.
+
+The IQR threshold was `r iqr_threshold`. Since this threshold was zero in this
+dataset, the filter removed genes with no observed variability and retained
+genes with strictly positive IQR.
+
+```{r gene-filter-table}
+kable(gene_filter_counts, caption = "Gene counts at each filtering and testing step.")
+```
+
+## Functional Enrichment
+
+The final DEG list was analyzed with Enrichr using:
+
+```text
+GO_Biological_Process_2021
+KEGG_2021_Human
+```
+
+Only terms with FDR <= 0.05 were interpreted as significant.
+
+## MIENTURNET Analysis
+
+The DEG list was exported as official gene symbols and uploaded manually to
+MIENTURNET. The main input file was:
+
+```text
+results/tables/mienturnet/thca_degs_all_gene_symbols.txt
+```
+
+The settings were:
+
+```text
+Input type: Official Gene Symbol
+Organism: Homo sapiens
+Minimum miRNA-target interactions: 2
+Export/display FDR threshold: 1
+Interpretation threshold: FDR <= 0.05
+```
+
+TargetScan was interpreted as predicted miRNA-target evidence. miRTarBase was
+interpreted more strongly because it contains experimentally validated
+miRNA-target interactions.
+
+## Robustness and Exploratory Analyses
+
+A paired Wilcoxon test was run as a non-parametric sensitivity analysis on the
+same matched tumor-normal pairs. Survival analysis for LRP1B was also explored,
+but this analysis was considered underpowered because only four events were
+available.
+
+An external RMS dataset, GSE141690, was used for exploratory cross-context
+projection of the top THCA DEGs. This was not treated as validation of thyroid
+cancer biomarkers because the disease context and platform differ.
+
+# Results
+
+## Matched Cohort
+
+```{r sample-count-table}
+kable(sample_counts, caption = "Matched TCGA-THCA samples used in the analysis.")
+```
+
+```{r condition-count-plot, fig.cap="Matched TCGA-THCA normal and tumor sample counts."}
+include_if_exists("results/plots/clinical/thca_condition_counts.png")
+```
+
+The final cohort is balanced by design: each of the `r normal_n` patients
+contributes one normal and one tumor sample. This supports the paired testing
+strategy.
+
+## Clinical Overview
+
+```{r clinical-stage-plot, fig.cap="AJCC pathologic stage distribution among matched TCGA-THCA patients."}
+include_if_exists("results/plots/clinical/thca_ajcc_stage_counts.png")
+```
+
+```{r clinical-age-plot, fig.cap="Age at diagnosis distribution among matched TCGA-THCA patients."}
+include_if_exists("results/plots/clinical/thca_age_at_diagnosis.png")
+```
+
+The clinical plots describe the matched cohort used for molecular analysis.
+They are descriptive rather than inferential: they help characterize the
+patients but are not used to define DEGs.
+
+## Differential Expression Results
+
+The final analysis tested `r tested_n` genes after filtering and identified
+`r deg_n` DEGs.
+
+```{r deg-summary-table}
+kable(deg_summary, caption = "Number of up- and down-regulated DEGs.")
+```
+
+```{r top-deg-table}
+top_degs <- degs %>%
+  arrange(padj, desc(abs(logFC))) %>%
+  slice_head(n = 10) %>%
+  transmute(
+    gene_symbol,
+    mean_normal_log2 = round(mean_normal_log2, 3),
+    mean_tumor_log2 = round(mean_tumor_log2, 3),
+    logFC = round(logFC, 3),
+    FDR = fmt_p(padj),
+    direction = deg_direction
+  )
+
+kable(top_degs, caption = "Top 10 DEGs ranked by FDR and effect size.")
+```
+
+`logFC > 0` means higher expression in tumor, while `logFC < 0` means lower
+expression in tumor. The top DEG, LRP1B, is down-regulated in tumor in this
+analysis.
+
+```{r volcano-plot, fig.cap="Volcano plot of TCGA-THCA differential expression. Vertical lines indicate log2 fold-change thresholds; the horizontal line indicates FDR = 0.05."}
+include_if_exists("results/plots/thca/thca_volcano_final_highlighted.png")
+```
+
+The volcano plot combines effect size and statistical significance. Genes far
+from zero on the x-axis have larger tumor-normal expression differences, while
+genes higher on the y-axis have stronger FDR-adjusted evidence.
+
+```{r lrp1b-boxplot, fig.cap="Paired expression plot for LRP1B in matched normal and tumor samples."}
+include_if_exists("results/plots/thca/thca_selected_deg_boxplot_LRP1B.png")
+```
+
+The LRP1B plot shows the paired structure directly. Lines connect samples from
+the same patient, making the within-patient tumor-normal change visible.
+
+## Sample Structure
+
+```{r heatmap-plot, fig.cap="Heatmap of top DEGs, scaled by gene across samples."}
+include_if_exists("results/plots/thca/thca_deg_heatmap_top_genes.png")
+```
+
+The heatmap visualizes the top DEG expression patterns. Values are row-scaled,
+so colors represent relative expression within each gene rather than raw
+expression magnitude.
+
+```{r pca-deg-plot, fig.cap="PCA using the final DEG set."}
+include_if_exists("results/plots/thca/thca_pca_final_degs.png")
+```
+
+In the PCA, each point is a sample and each variable is a gene expression
+value. PC1 and PC2 are not individual genes or clinical attributes; they are
+linear combinations of gene expression values. PC1 captures the largest
+direction of variation in the selected expression matrix, and PC2 captures the
+second largest independent direction.
+
+# Functional Enrichment
+
+GO enrichment identified `r nrow(go_terms)` significant Biological Process
+terms.
+
+```{r go-table}
+go_top <- go_terms %>%
+  arrange(adjusted_p_value) %>%
+  slice_head(n = 8) %>%
+  transmute(
+    term,
+    gene_count,
+    FDR = fmt_p(adjusted_p_value)
+  )
+
+kable(go_top, caption = "Top significant GO Biological Process terms.")
+```
+
+```{r go-dotplot, fig.cap="GO Biological Process enrichment dotplot."}
+include_if_exists("results/plots/enrichment/thca_enrichr_GO_Biological_Process_2021_dotplot.png")
+```
+
+The strongest GO theme is extracellular matrix and extracellular structure
+organization. This is biologically plausible in cancer because ECM remodeling,
+adhesion, and tissue microenvironment changes are linked to invasion and tumor
+progression.
+
+KEGG enrichment identified `r nrow(kegg_terms)` significant pathways.
+
+```{r kegg-table}
+kegg_top <- kegg_terms %>%
+  arrange(adjusted_p_value) %>%
+  slice_head(n = 8) %>%
+  transmute(
+    term,
+    gene_count,
+    FDR = fmt_p(adjusted_p_value)
+  )
+
+kable(kegg_top, caption = "Top significant KEGG pathways.")
+```
+
+```{r kegg-dotplot, fig.cap="KEGG pathway enrichment dotplot."}
+include_if_exists("results/plots/enrichment/thca_enrichr_KEGG_2021_Human_dotplot.png")
+```
+
+The KEGG results support the same general interpretation: ECM-receptor
+interaction and focal adhesion connect the DEG list to extracellular structure,
+cell adhesion, and motility. Cancer-labeled pathways such as p53 signaling and
+transcriptional misregulation in cancer support a broader cancer biology
+context, but they should not be interpreted as proof of a specific driver
+mechanism without additional validation.
+
+# miRNA-Target Enrichment
+
+MIENTURNET recognized 905 of the 952 input DEG symbols. Forty-seven IDs were
+not found by MIENTURNET.
+
+```{r mienturnet-summary-table}
+kable(mienturnet_summary, caption = "Summary of MIENTURNET TargetScan and miRTarBase outputs.")
+```
+
+TargetScan produced no FDR-significant miRNA families. Therefore, TargetScan
+results were treated as exploratory predicted network evidence only.
+
+miRTarBase produced two FDR-significant miRNAs:
+
+```{r mirtarbase-table}
+mirtarbase_sig_table <- mirtarbase_sig %>%
+  transmute(
+    micro_rna,
+    p_value = fmt_p(p_value),
+    FDR = fmt_p(fdr),
+    number_of_interactions
+  )
+
+kable(mirtarbase_sig_table, caption = "FDR-significant miRTarBase miRNA-target enrichment results.")
+```
+
+```{r mirtarbase-barplot, fig.cap="MIENTURNET miRTarBase miRNA interaction barplot."}
+include_if_exists("results/plots/mienturnet/mirtarbase_interactions_barplot.png")
+```
+
+hsa-miR-335-5p is the strongest miRNA result in this project. hsa-miR-124-3p is
+also significant in miRTarBase and appears among the top TargetScan candidates,
+although TargetScan itself did not produce FDR-significant results.
+
+The important limitation is that this analysis uses a DEG list as input. It
+does not measure miRNA expression directly. Therefore, these miRNAs are
+regulatory candidates supported by target enrichment, not directly observed
+differentially expressed miRNAs.
+
+# Robustness Analysis
+
+```{r robustness-table}
+kable(robustness_metrics, caption = "Robustness metrics comparing paired Student t-test and paired Wilcoxon sensitivity analysis.")
+```
+
+The paired Wilcoxon sensitivity analysis recovered the same `r deg_n` DEG set
+and the same direction of change. This supports the stability of the main DEG
+result under a non-parametric paired test.
+
+# Survival Analysis
+
+```{r survival-table}
+survival_table <- survival_cox %>%
+  transmute(
+    gene_symbol,
+    n_patients,
+    n_events,
+    comparison,
+    hazard_ratio = round(hazard_ratio, 3),
+    p_value = fmt_p(p_value),
+    conf_low = round(conf_low, 3),
+    conf_high = round(conf_high, 3)
+  )
+
+kable(survival_table, caption = "Exploratory LRP1B Cox survival analysis.")
+```
+
+```{r survival-plot, fig.cap="Exploratory Kaplan-Meier plot for LRP1B expression groups."}
+include_if_exists("results/plots/thca/thca_survival_km_LRP1B.png")
+```
+
+The LRP1B survival analysis is exploratory and underpowered. Only four events
+were available, the p-value was not significant, and the confidence interval
+was wide. Therefore, this project should not claim that LRP1B is prognostic in
+this cohort.
+
+# RMS Exploratory Extension
+
+The external RMS dataset was GSE141690, measured on the GPL570 Affymetrix Human
+Genome U133 Plus 2.0 Array platform. It contained 16 normal muscle samples and
+66 RMS samples. The top 50 THCA DEGs were projected into this independent
+dataset, and 48 were found.
+
+```{r rms-manifest-table}
+kable(rms_manifest, caption = "Summary of the RMS exploratory extension.")
+```
+
+```{r rms-pca-var-table}
+kable(head(rms_pca_variance, 5), caption = "Variance explained by the first RMS PCA components.")
+```
+
+```{r rms-pca-plot, fig.cap="RMS exploratory PCA using top THCA DEGs found in GSE141690."}
+include_if_exists("results/plots/rms/rms_top_thca_degs_pca.png")
+```
+
+```{r rms-heatmap-plot, fig.cap="RMS exploratory heatmap using top THCA DEGs found in GSE141690."}
+include_if_exists("results/plots/rms/rms_top_thca_degs_heatmap.png")
+```
+
+The RMS projection showed strong separation between normal muscle and RMS
+samples along PC1. However, this result is not validation of THCA biomarkers.
+It is better interpreted as an exploratory cross-context observation: a subset
+of genes strongly altered in thyroid cancer also captures broad tumor-normal
+structure in another cancer-related dataset.
+
+# Discussion
+
+The main result of this project is a robust matched tumor-normal expression
+signature in TCGA-THCA. The DEG list is statistically strong, internally
+consistent, and stable under a paired Wilcoxon sensitivity analysis.
+
+The biological interpretation is dominated by extracellular matrix and
+extracellular structure remodeling. This theme appears in both GO and KEGG
+results and is coherent with cancer biology, where ECM organization, focal
+adhesion, and cell motility influence tumor invasion and microenvironmental
+behavior.
+
+LRP1B is a particularly useful gene for discussion because it is the top DEG in
+this project and has thyroid-cancer-specific literature support. In this
+analysis, LRP1B is down-regulated in tumor samples. However, the survival
+analysis does not support a prognostic claim, so LRP1B should be discussed as a
+strong differential expression and biological-context finding rather than as a
+survival biomarker.
+
+The miRNA analysis adds a regulatory layer. TargetScan did not identify
+FDR-significant predicted miRNA families, so it remains exploratory. miRTarBase,
+which is based on experimentally validated interactions, identified
+hsa-miR-335-5p and hsa-miR-124-3p as significant candidate regulators of the
+DEG list. These are plausible candidates for discussion, but they are not
+directly measured miRNA expression results.
+
+The RMS extension is visually and statistically interesting, especially because
+the top THCA DEGs separate RMS from normal muscle samples. Still, this should
+not be framed as validation of THCA biomarkers because RMS is a different
+disease, tissue context, and data platform.
+
+# Limitations
+
+The main limitations are:
+
+1. the expression matrix contains normalized decimal values, so raw-count
+   RNA-seq methods such as DESeq2 were not appropriate;
+2. miRNA expression was not measured directly, so miRNA results are based on
+   target enrichment rather than miRNA differential expression;
+3. survival analysis was underpowered because only four events were available;
+4. the RMS extension is cross-context and exploratory, not a formal validation
+   experiment;
+5. pathway enrichment is gene-list-based and should be interpreted as
+   hypothesis-generating rather than mechanistic proof.
+
+# Conclusion
+
+This project identified `r deg_n` robust differentially expressed genes in
+matched TCGA-THCA tumor-normal samples. The strongest biological signal points
+to extracellular matrix organization, focal adhesion, thyroid-related biology,
+and cancer-associated pathways. LRP1B emerged as a top down-regulated DEG with
+thyroid-cancer-specific literature support. MIENTURNET analysis highlighted
+hsa-miR-335-5p and hsa-miR-124-3p as significant miRTarBase regulatory
+candidates. Robustness checks support the DEG signature, while survival and RMS
+analyses provide useful but clearly exploratory extensions.
+
+# References
+
+Benjamini Y, Hochberg Y. Controlling the false discovery rate: a practical and
+powerful approach to multiple testing. Journal of the Royal Statistical Society
+Series B. 1995. <https://academic.oup.com/jrsssb/article/57/1/289/7035855>
+
+Chen EY et al. Enrichr: interactive and collaborative HTML5 gene list enrichment
+analysis tool. BMC Bioinformatics. 2013.
+<https://bmcbioinformatics.biomedcentral.com/articles/10.1186/1471-2105-14-128>
+
+Kuleshov MV et al. Enrichr: a comprehensive gene set enrichment analysis web
+server 2016 update. Nucleic Acids Research. 2016.
+<https://pmc.ncbi.nlm.nih.gov/articles/PMC4987924/>
+
+Licursi V et al. MIENTURNET: an interactive web tool for microRNA-target
+enrichment and network-based analysis. BMC Bioinformatics. 2019.
+<https://link.springer.com/article/10.1186/s12859-019-3105-x>
+
+Agarwal V et al. Predicting effective microRNA target sites in mammalian mRNAs.
+eLife. 2015. <https://elifesciences.org/articles/05005>
+
+Hsu SD et al. miRTarBase: a database curates experimentally validated
+microRNA-target interactions. Nucleic Acids Research. 2011.
+<https://pmc.ncbi.nlm.nih.gov/articles/PMC3013699/>
+
+Huang HY et al. miRTarBase 2020: updates to the experimentally validated
+microRNA-target interaction database. Nucleic Acids Research. 2020.
+<https://pmc.ncbi.nlm.nih.gov/articles/PMC7145596/>
+
+Prazeres H et al. Chromosomal, epigenetic and microRNA-mediated inactivation of
+LRP1B, a modulator of the extracellular environment of thyroid cancer cells.
+Oncogene. 2011. <https://www.nature.com/articles/onc2010512>
+
+Winkler J et al. Concepts of extracellular matrix remodelling in tumour
+progression and metastasis. Nature Communications. 2020.
+<https://www.nature.com/articles/s41467-020-18794-x>
+
+MicroRNA-335 is downregulated in papillary thyroid cancer and suppresses cancer
+cell growth, migration and invasion by directly targeting ZEB2. PubMed.
+<https://pubmed.ncbi.nlm.nih.gov/29344210/>
+
+Circular RNA DOCK1 downregulates microRNA-124 to induce the growth of human
+thyroid cancer cell lines. PubMed. <https://pubmed.ncbi.nlm.nih.gov/32584497/>
+
+Love MI, Huber W, Anders S. Moderated estimation of fold change and dispersion
+for RNA-seq data with DESeq2. Genome Biology. 2014.
+<https://bioconductor.org/packages/release/bioc/vignettes/DESeq2/inst/doc/DESeq2.html>
+
+NCBI GEO accession GSE141690.
+<https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE141690>

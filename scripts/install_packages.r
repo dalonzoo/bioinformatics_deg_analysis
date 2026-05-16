@@ -12,8 +12,11 @@ cran_packages <- c(
   "openxlsx",
   "readxl",
   "knitr",
-  "rmarkdown"
+  "rmarkdown",
+  "quarto"
 )
+
+cran_repo <- "https://cloud.r-project.org"
 
 bioc_packages <- c(
   "TCGAbiolinks",
@@ -28,14 +31,14 @@ bioc_packages <- c(
 install_if_missing <- function(pkgs) {
   missing <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)]
   if (length(missing) > 0) {
-    install.packages(missing)
+    install.packages(missing, repos = cran_repo)
   }
 }
 
 install_if_missing(cran_packages)
 
 if (!requireNamespace("BiocManager", quietly = TRUE)) {
-  install.packages("BiocManager")
+  install.packages("BiocManager", repos = cran_repo)
 }
 
 missing_bioc <- bioc_packages[
