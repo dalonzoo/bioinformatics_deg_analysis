@@ -250,3 +250,25 @@ GO significant terms: 148
 KEGG significant pathways: 10
 miRTarBase significant miRNAs: 2
 
+
+## 00_setup loaded
+Time: 2026-05-17 12:58:25 CEST
+Project: TCGA-THCA
+Comparison: Tumor relative to Normal
+DEG thresholds: abs(logFC) >= 1, FDR <= 0.05
+
+
+## 01_prepare_tcga_thca started
+Time: 2026-05-17 12:58:25 CEST
+
+
+## 01_prepare_tcga_thca completed
+Time: 2026-05-17 13:05:45 CEST
+Input rows/features: 56602
+Unique gene symbols after collapsing duplicates: 55150
+Total matrix samples: 568
+Primary tumor / solid normal samples: 560
+Matched patients: 58
+Normal samples in analysis: 58
+Tumor samples in analysis: 58
+
