@@ -11,9 +11,6 @@ clinical metadata. The workflow identifies differentially expressed genes
 networks with MIENTURNET, and tests cross-context signal portability in an
 external rhabdomyosarcoma (RMS) cohort.
 
-The final presentation is available as
-[Green Modern Biotech Strategy Presentation](presentation/Green%20Modern%20Biotech%20Strategy%20Presentation.pdf).
-
 ## Project Structure
 
 ```text
@@ -23,7 +20,7 @@ results/tables/    generated result tables
 results/plots/     generated figures
 reports/           summaries, protocols, verification files, and notes
 scripts/           R scripts for the full workflow
-presentation/      final presentation deck
+presentation/      final presentation deck (PDF linked above)
 ```
 
 ## Input Data
